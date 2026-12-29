@@ -1,0 +1,69 @@
+name: Mirror Claude
+on:
+  schedule:
+    - cron: '23 1,7,13,19 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Product
+        type: choice
+        options: [all, desktop, offline, apt, code, linux, android]
+        default: all
+      backfill:
+        description: Historical versions per job (0-20)
+        type: number
+        default: 0
+      version:
+        description: Single version, or Android versionCode (select one product)
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: claude-mirror
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'LOVECHEN/claude-release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      products: ${{ steps.products.outputs.value }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests -v
+      - id: products
+        env:
+          SCOPE: ${{ inputs.scope || 'all' }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$SCOPE" in
+            all)
+              test -z "$VERSION"
+              echo 'value=["desktop","code","linux","offline","apt","android"]' >> "$GITHUB_OUTPUT" ;;
+            desktop|code|linux|offline|apt|android)
+              printf 'value=["%s"]\n' "$SCOPE" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+  sync:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ fromJSON(needs.test.outputs.products) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Mirror ${{ matrix.product }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BACKFILL: ${{ github.event_name == 'schedule' && (matrix.product == 'code' && '4' || '2') || inputs.backfill }}
+        run: python3 -B scripts/mirror.py "${{ matrix.product }}"
