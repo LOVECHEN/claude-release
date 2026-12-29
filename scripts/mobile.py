@@ -16,15 +16,18 @@ SIGNERS = {
 
 def inspect_apk(path, tools):
     output = run(tools / "apksigner", "verify", "--print-certs", path).decode()
-    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: (\w+)$", output, re.M)
-    if len(certs) != 1 or certs[0].lower() not in SIGNERS:
-        raise ValueError("Unknown Android signer")
+    # v3.1 会按 SDK 范围列出轮换证书；Source Stamp 不是应用签名。
+    certs = frozenset(line.split("digest: ", 1)[1].strip().lower()
+                      for line in output.splitlines()
+                      if line.startswith("Signer ") and " certificate SHA-256 digest: " in line)
+    if not certs or not certs <= SIGNERS:
+        raise ValueError(f"Unknown Android signers: {sorted(certs)}")
     info = run(tools / "aapt", "dump", "badging", path).decode().splitlines()[0]
     pkg = re.search(r"package: name='([^']+)' versionCode='(\d+)'", info)
     if not pkg or pkg[1] != PACKAGE:
         raise ValueError("Wrong Android package")
     split = re.search(r" split='([\w.-]+)'", info)
-    return pkg[2], certs[0], split[1] if split else "base"
+    return pkg[2], certs, split[1] if split else "base"
 
 
 INDEX = f"https://androidpot.net/apps/{PACKAGE}"

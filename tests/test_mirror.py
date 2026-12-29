@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from archive import Asset, check, newest, parts
 from mirror import select
-from mobile import inspect_apk, links
+from mobile import inspect_apk, links, SIGNERS
 from sources import desktop_build, desktop_files, npm_files, binaries
 
 
@@ -56,6 +56,17 @@ class MirrorTests(unittest.TestCase):
     def test_unknown_signer(self, _):
         with self.assertRaises(ValueError):
             inspect_apk(Path("sample"), Path("tools"))
+
+    def test_rotated_android_signers(self):
+        lines = "".join(f"Signer (minSdkVersion=33, maxSdkVersion=99) certificate SHA-256 digest: {s}\n"
+                        for s in SIGNERS)
+        lines += "Source Stamp Signer certificate SHA-256 digest: 0000\n"
+        info = b"package: name='com.anthropic.claude' versionCode='42' split='config.zh'"
+        with patch("mobile.run", side_effect=[lines.encode(), info]):
+            self.assertEqual(inspect_apk(Path("x"), Path("tools")), ("42", SIGNERS, "config.zh"))
+        with patch("mobile.run", return_value=(lines + "Signer #1 certificate SHA-256 digest: 0000").encode()):
+            with self.assertRaises(ValueError):
+                inspect_apk(Path("x"), Path("tools"))
 
     def test_android_urls(self):
         url = "https://dl.androidpot.net/apk/com.anthropic.claude/26122419/34176531/files/base.apk"
