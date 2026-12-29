@@ -4,7 +4,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from archive import Asset, fetch, publish, run
+from archive import Asset, check, fetch, publish, run
 
 PACKAGE = "com.anthropic.claude"
 # https://claude.ai/.well-known/assetlinks.json
@@ -14,12 +14,18 @@ SIGNERS = {
 }
 
 
-def inspect_apk(path, tools):
-    output = run(tools / "apksigner", "verify", "--print-certs", path).decode()
-    # v3.1 会按 SDK 范围列出轮换证书；Source Stamp 不是应用签名。
-    certs = frozenset(line.split("digest: ", 1)[1].strip().lower()
-                      for line in output.splitlines()
-                      if line.startswith("Signer ") and " certificate SHA-256 digest: " in line)
+def verifier(tmp):
+    jar = tmp / "apksig.jar"
+    asset = Asset(jar.name, "https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/9.5.3/apksig-9.5.3.jar",
+                  "7ae2e5980c77d853e3513074ee7c822bbdcdcde1668889d17faa7fe8bc8aa821")
+    fetch(asset.url, jar)
+    check(asset, jar)
+    run("javac", "-cp", jar, "-d", tmp, Path(__file__).with_name("Verify.java"))
+    return f"{tmp}:{jar}"
+
+
+def inspect_apk(path, tools, classpath):
+    certs = frozenset(run("java", "-cp", classpath, "Verify", path).decode().splitlines())
     if not certs or not certs <= SIGNERS:
         raise ValueError(f"Unknown Android signers: {sorted(certs)}")
     info = run(tools / "aapt", "dump", "badging", path).decode().splitlines()[0]
@@ -51,7 +57,7 @@ def links(html, code):
 
 def android(known, requested, batch):
     tools = max(p for p in (Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir()
-                if (p / "aapt").is_file() and (p / "apksigner").is_file())
+                if (p / "aapt").is_file())
     if requested and not re.fullmatch(r"\d+", requested):
         raise ValueError("Use Android versionCode")
     if requested:
@@ -61,6 +67,13 @@ def android(known, requested, batch):
         pending = [code for code in codes if known.get("android-" + code, {}).get("draft", True)]
         todo = pending[:batch + int(codes[0] in pending)]
     print("Android:", todo, flush=True)
+    if not todo:
+        return
+    with tempfile.TemporaryDirectory() as work:
+        sync_versions(known, tools, verifier(Path(work)), todo)
+
+
+def sync_versions(known, tools, classpath, todo):
     for code in todo:
         urls = links(fetch(f"{INDEX}/download/{code}").decode(), code)
         with tempfile.TemporaryDirectory() as tmp:
@@ -69,7 +82,7 @@ def android(known, requested, batch):
             for n, url in enumerate(urls):
                 path = Path(tmp) / f"{n}.apk"
                 fetch(url, path)
-                actual, signer, name = inspect_apk(path, tools)
+                actual, signer, name = inspect_apk(path, tools, classpath)
                 if name in files or actual != code:
                     raise ValueError("Duplicate split or wrong Android version")
                 signers.add(signer)

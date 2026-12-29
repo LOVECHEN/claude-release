@@ -55,18 +55,16 @@ class MirrorTests(unittest.TestCase):
     @patch("mobile.run", return_value=b"Signer #1 certificate SHA-256 digest: 0000")
     def test_unknown_signer(self, _):
         with self.assertRaises(ValueError):
-            inspect_apk(Path("sample"), Path("tools"))
+            inspect_apk(Path("sample"), Path("tools"), "cp")
 
     def test_rotated_android_signers(self):
-        lines = "".join(f"Signer (minSdkVersion=33, maxSdkVersion=99) certificate SHA-256 digest: {s}\n"
-                        for s in SIGNERS)
-        lines += "Source Stamp Signer certificate SHA-256 digest: 0000\n"
+        lines = "\n".join(SIGNERS) + "\n"
         info = b"package: name='com.anthropic.claude' versionCode='42' split='config.zh'"
         with patch("mobile.run", side_effect=[lines.encode(), info]):
-            self.assertEqual(inspect_apk(Path("x"), Path("tools")), ("42", SIGNERS, "config.zh"))
-        with patch("mobile.run", return_value=(lines + "Signer #1 certificate SHA-256 digest: 0000").encode()):
+            self.assertEqual(inspect_apk(Path("x"), Path("tools"), "cp"), ("42", SIGNERS, "config.zh"))
+        with patch("mobile.run", return_value=(lines + "0000").encode()):
             with self.assertRaises(ValueError):
-                inspect_apk(Path("x"), Path("tools"))
+                inspect_apk(Path("x"), Path("tools"), "cp")
 
     def test_android_urls(self):
         url = "https://dl.androidpot.net/apk/com.anthropic.claude/26122419/34176531/files/base.apk"

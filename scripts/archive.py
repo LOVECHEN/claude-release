@@ -128,7 +128,7 @@ def publish(known, tag, title, assets, latest=False):
     uploaded = {a["name"]: a.get("digest") for a in (old or {}).get("assets", [])}
     if not old:
         gh("release", "create", tag, "-R", REPO, "--draft", "--title", title,
-           "--target", os.environ["GITHUB_SHA"], "--notes", "Verifying assets")
+           "--target", "main", "--notes", "Verifying assets")
     def upload(path, sha):
         if uploaded.get(path.name) != "sha256:" + sha:
             gh("release", "upload", tag, str(path), "-R", REPO, "--clobber")
@@ -182,6 +182,6 @@ def publish(known, tag, title, assets, latest=False):
         for f in files:
             notes += f"| {f['name']} | {f['bytes']/2**20:.1f} | [上游]({f['url']}) |\n"
         gh("release", "edit", tag, "-R", REPO, "--notes", notes,
-           "--draft=false", "--latest=" + str(latest).lower())
+           "--target", "main", "--draft=false", "--latest=" + str(latest).lower())
         known[tag] = {"draft": False}
         print(f"Published {tag}: {len(files)} files", flush=True)
