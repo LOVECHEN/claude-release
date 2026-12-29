@@ -15,6 +15,8 @@ CDN = "https://downloads.claude.ai"
 NATIVE = CDN + "/claude-code-releases"
 NPM = "https://registry.npmjs.org/@anthropic-ai"
 WINGET = "manifests/a/Anthropic/Claude"
+BREW_PATH = "Casks/c/claude.rb"
+LEGACY = "https://storage.googleapis.com/osprey-downloads-c02f6a0d-347c-492b-a752-3e0651722e97/nest"
 TARGETS = {
     "darwin/universal": ("dmg", "zip"),
     "darwin/arm64": ("dmg", "zip"),
@@ -28,6 +30,12 @@ TARGETS = {
 
 def npm_index():
     return json.loads(fetch(NPM + "%2fclaude-code"))
+
+
+def native_tags():
+    tags = gh("api", "--paginate", "repos/anthropics/claude-code/tags?per_page=100",
+              "--jq", ".[].name").splitlines()
+    return {tag[1:] for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)}
 
 
 def npm_files(v, meta):
@@ -122,21 +130,75 @@ def winget_index():
     return {i["name"] for i in items if re.fullmatch(r"\d+\.\d+\.\d+", i["name"])}
 
 
-def historical_desktop(v, offline):
+def cask_index():
+    pages = json.loads(gh("api", "--paginate", "--slurp",
+                          f"repos/Homebrew/homebrew-cask/commits?path={BREW_PATH}&per_page=100"))
+    refs = {}
+    for page in pages:
+        for item in page:
+            match = re.match(r"claude\s+(\d+\.\d+\.\d+)\b", item["commit"]["message"], re.I)
+            if match and re.fullmatch("[a-f0-9]{40}", item["sha"]):
+                refs.setdefault(match[1], item["sha"])
+    if not refs:
+        raise ValueError("No Homebrew history")
+    return refs
+
+
+def cask_build(v, ref):
+    # 只读取配方中的版本、构建号和哈希，绝不执行 Ruby。
+    body = fetch(f"https://raw.githubusercontent.com/Homebrew/homebrew-cask/{ref}/{BREW_PATH}").decode()
+    build = re.search(r'^\s*version "' + re.escape(v) + r',([0-9a-f]{40})"', body, re.M)
+    checksum = re.search(r'^\s*sha256 "([0-9a-f]{64})"', body, re.M)
+    if not build or not checksum:
+        raise ValueError(f"Unexpected cask {v} at {ref}")
+    commit = build[1]
+    if LEGACY in body:
+        url = f"{LEGACY}/release-{v}-artifact-{commit}.zip"
+    else:
+        url = f"{CDN}/releases/darwin/universal/{v}/Claude-{commit}.zip"
+    return commit, url, checksum[1]
+
+
+def mac_feed():
+    builds = {}
+    for arch in ("universal", "arm64", "x64"):
+        body = fetch(f"{CDN}/releases/darwin/{arch}/RELEASES.json", optional=True)
+        if body:
+            for record in json.loads(body)["releases"]:
+                v, commit = desktop_build(record["updateTo"]["url"])
+                builds.setdefault(v, {})["darwin/" + arch] = commit
+    return builds
+
+
+def winget_files(v):
     raw = f"https://raw.githubusercontent.com/microsoft/winget-pkgs/master/{WINGET}/{v}"
     yaml = fetch(f"{raw}/Anthropic.Claude.installer.yaml").decode()
-    pairs = re.findall(r"InstallerUrl: (https://\S+)\s+InstallerSha256: ([0-9a-fA-F]{64})", yaml)
-    for url, _ in pairs:
-        if url.startswith(CDN + "/releases/"):
+    return dict(re.findall(r"InstallerUrl: (https://\S+)\s+InstallerSha256: ([0-9a-fA-F]{64})", yaml))
+
+
+def historical_desktop(v, offline, win, brew, feed):
+    builds = dict(feed.get(v, {}))
+    hashes = winget_files(v) if v in win else {}
+    extras = []
+    for url, sha in list(hashes.items()):
+        if url.startswith(CDN + "/releases/win32/"):
             ver, commit = desktop_build(url)
             if ver == v:
-                return list(desktop_files(v, {"win32/x64": commit}, offline, dict(pairs)))
-    assets = []
-    for url, sha in pairs:
-        if url.startswith(("https://storage.googleapis.com/claude-desktop/", CDN + "/")):
-            assets.append(Asset(f"Claude-{v}-win32-{len(assets)}.{url.rsplit('.',1)[1]}",
+                builds["win32/" + url.split("/")[5]] = commit
+        elif url.startswith(("https://storage.googleapis.com/claude-desktop/", LEGACY + "/", CDN + "/")):
+            extras.append(Asset(f"Claude-{v}-win32-{len(extras)}.{url.rsplit('.',1)[1]}",
                                 url, sha, optional=True))
-    return [] if offline else assets
+    if v in brew and "darwin/universal" not in builds:
+        commit, url, sha = cask_build(v, brew[v])
+        builds["darwin/universal"] = commit
+        hashes[url] = sha
+        if url.startswith(LEGACY):
+            extras.append(Asset(f"Claude-{v}-darwin-universal-legacy.zip", url, sha, optional=True))
+    if not offline:
+        yield from extras
+    if builds:
+        for mode in ((True,) if offline else (False, True)):
+            yield from desktop_files(v, builds, mode, hashes)
 
 
 def paragraphs(blob, sep):

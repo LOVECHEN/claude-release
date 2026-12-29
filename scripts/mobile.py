@@ -5,7 +5,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from archive import Asset, check, fetch, publish, run
+from archive import Asset, check, fetch, publish, report, run
 
 PACKAGE = "com.anthropic.claude"
 # https://claude.ai/.well-known/assetlinks.json
@@ -62,13 +62,18 @@ def android(known, requested, batch):
     if requested and not re.fullmatch(r"\d+", requested):
         raise ValueError("Use Android versionCode")
     if requested:
-        todo = [requested]
+        codes = todo = [requested]
     else:
         codes = available()
         pending = [code for code in codes if known.get("android-" + code, {}).get("draft", True)]
-        todo = pending[:batch + int(codes[0] in pending)]
+        todo = pending[:1] if codes[0] in pending else []
+        rest = pending[len(todo):]
+        if rest:
+            offset = int(os.environ.get("GITHUB_RUN_NUMBER", "0")) % len(rest)
+            todo.extend((rest[offset:] + rest[:offset])[:batch])
     print("Android:", todo, flush=True)
     if not todo:
+        report("android", codes, known)
         return
     with tempfile.TemporaryDirectory() as work:
         classpath = verifier(Path(work))
@@ -79,8 +84,7 @@ def android(known, requested, batch):
             except Exception:
                 traceback.print_exc()
                 failed.append(code)
-        if failed:
-            raise RuntimeError(f"Failed Android versions: {failed}")
+        report("android", codes, known, failed)
 
 
 def sync_version(known, tools, classpath, code):

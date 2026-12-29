@@ -6,10 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from archive import Asset, check, newest, parts
+from archive import Asset, check, newest, parts, publish, report
 from mirror import select
 from mobile import inspect_apk, links, SIGNERS
-from sources import desktop_build, desktop_files, npm_files, binaries
+from sources import desktop_build, desktop_files, npm_files, binaries, historical_desktop, LEGACY
 
 
 class MirrorTests(unittest.TestCase):
@@ -22,6 +22,33 @@ class MirrorTests(unittest.TestCase):
         known = {"code-2.1.4": {"draft": False}, "code-2.1.3": {"draft": True}}
         todo = select("code", ["2.1.4", "2.1.5"], ["2.1.2", "2.1.3"], known, 1, "")
         self.assertEqual(todo, ["2.1.5", "2.1.2"])
+
+    def test_full_queue(self):
+        hist = [f"1.0.{i}" for i in range(7)]
+        known = {"code-1.0.4": {"draft": True}, "code-1.0.3": {"draft": False}}
+        todo = select("code", [], hist, known, 20, "")
+        self.assertEqual(todo[:3], ["1.0.6", "1.0.4", "1.0.0"])
+        self.assertCountEqual(todo, [v for v in hist if v != "1.0.3"])
+        self.assertEqual(select("code", [], hist, known, 0, ""), [])
+
+    @patch("sources.fetch")
+    def test_legacy_desktop(self, fetch):
+        sha = "a" * 40
+        fetch.return_value = f'version "0.4.8,{sha}"\nsha256 "{"b"*64}"\nurl "{LEGACY}/nest"'.encode()
+        files = list(historical_desktop("0.4.8", False, set(), {"0.4.8": "ref"}, {}))
+        self.assertEqual(files[0].url, f"{LEGACY}/release-0.4.8-artifact-{sha}.zip")
+        self.assertEqual(len({f.name for f in files}), len(files))
+
+    @patch("archive.gh")
+    def test_unverified_draft_not_published(self, gh):
+        gh.return_value = '{"assets":[]}'
+        with self.assertRaisesRegex(ValueError, "Remote asset verification"):
+            publish({}, "code-1.0.0", "Sample", [Asset("sample.bin", "https://example.org", data=b"abc")])
+        self.assertFalse(any(c.args[:2] == ("release", "edit") for c in gh.call_args_list))
+
+    def test_incomplete_public_release(self):
+        with self.assertRaises(RuntimeError):
+            report("code", ["1.0.0"], {"code-1.0.0": {"draft": False, "assets": []}})
 
     def test_parts(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -115,9 +116,49 @@ def gh(*args):
 
 
 def releases():
-    pages = json.loads(gh("api", "--paginate", "--slurp",
-                          f"repos/{REPO}/releases?per_page=100"))
-    return {r["tag_name"]: r for page in pages for r in page}
+    rows = gh("api", "--paginate", f"repos/{REPO}/releases?per_page=100", "--jq",
+              '.[] | {tag_name,draft,assets: [.assets[]|{name,digest,state,size}]} | @json')
+    return {r["tag_name"]: r for r in map(json.loads, rows.splitlines())}
+
+
+def report(scope, versions, known, failed=(), unavailable=()):
+    versions = set(versions)
+    pending, drafts, broken = [], [], []
+    for v in sorted(versions):
+        release = known.get(f"{scope}-{v}")
+        if not release or release["draft"]:
+            pending.append(v)
+            if release:
+                drafts.append(v)
+        elif "assets" in release:
+            assets = release["assets"]
+            if (not {"sources.json", "SHA256SUMS.txt"} <= {a["name"] for a in assets}
+                    or len(assets) < 3 or any(a["state"] != "uploaded" or not a["size"] for a in assets)):
+                broken.append(v)
+    total = len(versions)
+    lines = [f"### {scope}: {total - len(pending)}/{total} 已发布",
+             f"待补 {len(pending)}（含草稿 {len(drafts)}） · 本轮失败 {len(failed)} · 附件异常 {len(broken)}"]
+    for name, values in (("失败", failed), ("附件异常", broken), ("缺少上游文件", unavailable),
+                         ("草稿", drafts), ("待补版本", pending)):
+        if values:
+            lines += ["", f"{name}: " + ", ".join(values)]
+    print("\n".join(lines), flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+            print("\n\n".join(lines), file=out)
+    if failed or broken:
+        raise RuntimeError(f"{scope}: failed {failed}, incomplete {broken}")
+
+
+def upload_file(tag, path):
+    for attempt in range(3):
+        try:
+            gh("release", "upload", tag, str(path), "-R", REPO, "--clobber")
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(15 * (attempt + 1))
 
 
 def publish(known, tag, title, assets, latest=False):
@@ -125,13 +166,14 @@ def publish(known, tag, title, assets, latest=False):
     if old and not old["draft"]:
         print("Already published:", tag, flush=True)
         return
-    uploaded = {a["name"]: a.get("digest") for a in (old or {}).get("assets", [])}
+    uploaded = {a["name"]: a.get("digest") if a.get("state") == "uploaded" else None
+                for a in (old or {}).get("assets", [])}
     if not old:
         gh("release", "create", tag, "-R", REPO, "--draft", "--title", title,
            "--target", "main", "--notes", "Verifying assets")
     def upload(path, sha):
         if uploaded.get(path.name) != "sha256:" + sha:
-            gh("release", "upload", tag, str(path), "-R", REPO, "--clobber")
+            upload_file(tag, path)
 
     with tempfile.TemporaryDirectory() as tmp:
         files, sums, whole, names = [], [], [], set()
@@ -141,6 +183,11 @@ def publish(known, tag, title, assets, latest=False):
             names.add(asset.name)
             path = Path(tmp, asset.name)
             print(tag, asset.name, flush=True)
+            if (asset.sha256 and 0 < asset.size < 2**31
+                    and uploaded.get(asset.name) == "sha256:" + asset.sha256.lower()):
+                files.append(dict(name=asset.name, url=asset.url, bytes=asset.size, sha256=asset.sha256.lower()))
+                sums.append(f"{asset.sha256.lower()}  {asset.name}\n")
+                continue
             if isinstance(asset.data, Path):
                 shutil.copyfile(asset.data, path)
             elif asset.data is not None:
@@ -175,6 +222,13 @@ def publish(known, tag, title, assets, latest=False):
             path = Path(tmp, name)
             path.write_text(body)
             upload(path, digest(path).hex())
+        remote = json.loads(gh("release", "view", tag, "-R", REPO, "--json", "assets"))["assets"]
+        digests = {name: sha for sha, name in (s.strip().split("  ", 1) for s in sums)}
+        digests.update({name: hashlib.sha256(body.encode()).hexdigest() for name, body in metadata.items()})
+        if ({a["name"] for a in remote} != expected
+                or any(a["state"] != "uploaded" or a.get("digest") != "sha256:" + digests[a["name"]]
+                       for a in remote)):
+            raise ValueError(f"Remote asset verification failed: {tag}")
         notes = "文件来源及完整哈希见 sources.json，下载后按 SHA256SUMS.txt 校验。"
         if whole:
             notes += "\n\n分卷按编号拼接后，再用 SHA256SUMS.full.txt 校验完整文件。"
@@ -185,3 +239,4 @@ def publish(known, tag, title, assets, latest=False):
            "--target", "main", "--draft=false", "--latest=" + str(latest).lower())
         known[tag] = {"draft": False}
         print(f"Published {tag}: {len(files)} files", flush=True)
+        return len(expected) + 2
