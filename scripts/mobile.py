@@ -2,6 +2,7 @@
 import os
 import re
 import tempfile
+import traceback
 from pathlib import Path
 
 from archive import Asset, check, fetch, publish, run
@@ -49,7 +50,7 @@ def available():
 
 def links(html, code):
     urls = re.findall(r'href="(https://dl\.androidpot\.net/apk/com\.anthropic\.claude/'
-                      + re.escape(code) + r'/\d+/files/[\w.-]+\.apk)"', html)
+                      + re.escape(code) + r'/[a-fA-F0-9]+/files/[\w.-]+\.apk)"', html)
     if not 1 <= len(set(urls)) <= 150:
         raise ValueError("Unexpected Android files")
     return sorted(set(urls))
@@ -70,23 +71,31 @@ def android(known, requested, batch):
     if not todo:
         return
     with tempfile.TemporaryDirectory() as work:
-        sync_versions(known, tools, verifier(Path(work)), todo)
+        classpath = verifier(Path(work))
+        failed = []
+        for code in todo:
+            try:
+                sync_version(known, tools, classpath, code)
+            except Exception:
+                traceback.print_exc()
+                failed.append(code)
+        if failed:
+            raise RuntimeError(f"Failed Android versions: {failed}")
 
 
-def sync_versions(known, tools, classpath, todo):
-    for code in todo:
-        urls = links(fetch(f"{INDEX}/download/{code}").decode(), code)
-        with tempfile.TemporaryDirectory() as tmp:
-            files = {}
-            signers = set()
-            for n, url in enumerate(urls):
-                path = Path(tmp) / f"{n}.apk"
-                fetch(url, path)
-                actual, signer, name = inspect_apk(path, tools, classpath)
-                if name in files or actual != code:
-                    raise ValueError("Duplicate split or wrong Android version")
-                signers.add(signer)
-                files[name] = Asset(f"claude-{code}-{name}.apk", url, data=path)
-            if len(signers) != 1 or "base" not in files:
-                raise ValueError("Incomplete or mixed APK set")
-            publish(known, f"android-{code}", f"Claude Android {code}", files.values())
+def sync_version(known, tools, classpath, code):
+    urls = links(fetch(f"{INDEX}/download/{code}").decode(), code)
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {}
+        signers = set()
+        for n, url in enumerate(urls):
+            path = Path(tmp) / f"{n}.apk"
+            fetch(url, path)
+            actual, signer, name = inspect_apk(path, tools, classpath)
+            if name in files or actual != code:
+                raise ValueError("Duplicate split or wrong Android version")
+            signers.add(signer)
+            files[name] = Asset(f"claude-{code}-{name}.apk", url, data=path)
+        if len(signers) != 1 or "base" not in files:
+            raise ValueError("Incomplete or mixed APK set")
+        publish(known, f"android-{code}", f"Claude Android {code}", files.values())

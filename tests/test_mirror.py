@@ -70,6 +70,8 @@ class MirrorTests(unittest.TestCase):
         url = "https://dl.androidpot.net/apk/com.anthropic.claude/26122419/34176531/files/base.apk"
         link = f'href="{url}"'
         self.assertEqual(links(link * 2, "26122419"), [url])
+        other = url.replace("34176531", "d2909ab3")
+        self.assertEqual(links(f'href="{other}"', "26122419"), [other])
         with self.assertRaises(ValueError):
             links(link, "26122418")
         with self.assertRaises(ValueError):
