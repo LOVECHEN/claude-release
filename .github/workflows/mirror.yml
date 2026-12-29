@@ -18,9 +18,6 @@ on:
         type: string
 permissions:
   contents: read
-concurrency:
-  group: claude-mirror
-  cancel-in-progress: false
 
 jobs:
   test:
@@ -49,6 +46,9 @@ jobs:
           esac
   sync:
     needs: test
+    concurrency:
+      group: claude-mirror-${{ matrix.product }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:

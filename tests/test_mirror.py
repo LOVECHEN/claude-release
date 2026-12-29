@@ -1,16 +1,14 @@
 import hashlib
-import io
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from archive import Asset, check, newest, parts
 from mirror import select
-from mobile import inspect_apk, unpack
+from mobile import inspect_apk, links
 from sources import desktop_build, desktop_files, npm_files, binaries
 
 
@@ -59,10 +57,11 @@ class MirrorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect_apk(Path("sample"), Path("tools"))
 
-    def test_no_extraction_by_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "input.zip"
-            with ZipFile(path, "w") as z:
-                z.writestr("../../outside.apk", b"123")
-                z.writestr("sample.exe", b"ignored")
-            self.assertEqual(list(unpack(path)), [Path(tmp) / "part-0.apk"])
+    def test_android_urls(self):
+        url = "https://dl.androidpot.net/apk/com.anthropic.claude/26122419/34176531/files/base.apk"
+        link = f'href="{url}"'
+        self.assertEqual(links(link * 2, "26122419"), [url])
+        with self.assertRaises(ValueError):
+            links(link, "26122418")
+        with self.assertRaises(ValueError):
+            links(link.replace("dl.androidpot.net", "other.org"), "26122419")

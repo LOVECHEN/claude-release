@@ -28,7 +28,7 @@ def mirror(scope, batch, requested):
     known = releases()
     if scope == "android":
         from mobile import android
-        android(known, requested)
+        android(known, requested, batch)
         return
 
     if scope == "code":

@@ -18,7 +18,7 @@
 - 桌面端通常下载 desktop 中对应系统的一个文件。需要自带运行组件的版本选 offline。
 - CLI 直接使用原生版时，选匹配平台的 `claude-版本-平台`（Windows 以 `.exe` 结尾），Unix 系统需赋予执行权限。Linux 区分 glibc 和 musl。
 - npm 归档保留原始 `.tgz`。旧版包含 Node.js 实现，新版还需要对应平台依赖。Bun 或 npm 使用同一个 npm 包时不重复归档；Homebrew 的 stable 和 latest 追踪相应原生版。参见 [Claude Code 安装说明](https://code.claude.com/docs/en/setup)。
-- 移动端以商店分发为主。Android 候选包来自 APKPure，逐个使用 Android SDK 检查 APK 签名、[官网证书指纹](https://claude.ai/.well-known/assetlinks.json)、包名及 versionCode，不发布第三方容器。iOS 请使用 [App Store](https://apps.apple.com/app/id6473753684)，此处不提供 IPA。
+- 移动端以商店分发为主。Android 候选包来自 [AndroidPot 历史索引](https://androidpot.net/apps/com.anthropic.claude/versions)，逐个使用 Android SDK 检查 APK 签名、[官网证书指纹](https://claude.ai/.well-known/assetlinks.json)、包名及 versionCode，只发布同一签名的 base 和 splits。iOS 请使用 [App Store](https://apps.apple.com/app/id6473753684)，此处不提供 IPA。
 
 ## 校验与分卷
 
@@ -42,4 +42,4 @@ Windows 命令提示符可用 `copy /b NAME.part001+NAME.part002 NAME`（按实�
 
 每 6 小时检查一次。按 [Desktop 官方下载](https://claude.com/download)、[WinGet 历史索引](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/Anthropic/Claude)、[npm](https://www.npmjs.com/package/@anthropic-ai/claude-code)、Anthropic 原生清单及 Linux 仓库发现版本。仅归档可取得的文件；上游未发布、已撤回的版本和仅商店可用的安装包不保证覆盖。
 
-新版本优先，定时任务每轮额外回填 4 个 code 和各 2 个 desktop、apt、linux 版本。手动运行选产品，可指定单版 `version`（Android 填数字 versionCode），或指定历史批量 `backfill`（0–20）。失败保留草稿便于重试，不覆盖已发布版本。全程不运行下载的应用。
+新版本优先，定时任务每轮额外回填 4 个 code 和各 2 个 desktop、apt、linux、android 版本。手动运行选产品，可指定单版 `version`（Android 填数字 versionCode），或指定历史批量 `backfill`（0–20）。失败保留草稿便于重试，不覆盖已发布版本。全程不运行下载的应用。

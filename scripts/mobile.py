@@ -1,10 +1,8 @@
 """第三方传输只作候选来源；仅保留通过官方证书校验的独立 APK。"""
 import os
 import re
-import shutil
 import tempfile
 from pathlib import Path
-from zipfile import ZipFile
 
 from archive import Asset, fetch, publish, run
 
@@ -29,45 +27,50 @@ def inspect_apk(path, tools):
     return pkg[2], certs[0], split[1] if split else "base"
 
 
-def unpack(bundle):
-    with ZipFile(bundle) as z:
-        if "AndroidManifest.xml" in z.namelist():
-            yield bundle
-            return
-        members = [i for i in z.infolist() if i.filename.endswith(".apk")]
-        if len(members) > 150 or sum(i.file_size for i in members) > 1024**3:
-            raise ValueError("Oversized APK bundle")
-        for n, member in enumerate(members):
-            path = bundle.with_name(f"part-{n}.apk")
-            with z.open(member) as src, path.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            yield path
+INDEX = f"https://androidpot.net/apps/{PACKAGE}"
 
 
-def android(known, requested):
+def available():
+    html = fetch(INDEX + "/versions").decode()
+    codes = re.findall(r'href="/apps/com\.anthropic\.claude/download/(\d+)"', html)
+    if not codes:
+        raise ValueError("Missing Android version index")
+    return sorted(set(codes), key=int, reverse=True)
+
+
+def links(html, code):
+    urls = re.findall(r'href="(https://dl\.androidpot\.net/apk/com\.anthropic\.claude/'
+                      + re.escape(code) + r'/\d+/files/[\w.-]+\.apk)"', html)
+    if not 1 <= len(set(urls)) <= 150:
+        raise ValueError("Unexpected Android files")
+    return sorted(set(urls))
+
+
+def android(known, requested, batch):
     tools = max(p for p in (Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir()
                 if (p / "aapt").is_file() and (p / "apksigner").is_file())
-    if requested and not requested.isdecimal():
+    if requested and not re.fullmatch(r"\d+", requested):
         raise ValueError("Use Android versionCode")
-    with tempfile.TemporaryDirectory() as tmp:
-        bundle = Path(tmp) / "candidate.apk"
-        for kind in ("XAPK", "APK"):
-            url = f"https://d.apkpure.com/b/{kind}/{PACKAGE}?version={requested or 'latest'}"
-            try:
-                fetch(url, bundle)
-                files = {}
-                ids = set()
-                for path in unpack(bundle):
-                    code, signer, name = inspect_apk(path, tools)
-                    ids.add((code, signer))
-                    if name in files:
-                        raise ValueError("Duplicate split")
-                    files[name] = Asset(f"claude-{code}-{name}.apk", url, data=path)
-                if len(ids) != 1 or "base" not in files or (requested and code != requested):
-                    raise ValueError("Incomplete or mixed APK set")
-            except Exception as exc:
-                print("Candidate unavailable:", type(exc).__name__, flush=True)
-                continue
+    if requested:
+        todo = [requested]
+    else:
+        codes = available()
+        pending = [code for code in codes if known.get("android-" + code, {}).get("draft", True)]
+        todo = pending[:batch + int(codes[0] in pending)]
+    print("Android:", todo, flush=True)
+    for code in todo:
+        urls = links(fetch(f"{INDEX}/download/{code}").decode(), code)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {}
+            signers = set()
+            for n, url in enumerate(urls):
+                path = Path(tmp) / f"{n}.apk"
+                fetch(url, path)
+                actual, signer, name = inspect_apk(path, tools)
+                if name in files or actual != code:
+                    raise ValueError("Duplicate split or wrong Android version")
+                signers.add(signer)
+                files[name] = Asset(f"claude-{code}-{name}.apk", url, data=path)
+            if len(signers) != 1 or "base" not in files:
+                raise ValueError("Incomplete or mixed APK set")
             publish(known, f"android-{code}", f"Claude Android {code}", files.values())
-            return
-        raise RuntimeError("No Android package passed signature and identity checks")
